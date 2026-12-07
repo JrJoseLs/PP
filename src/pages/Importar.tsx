@@ -15,7 +15,7 @@ import { mergeIgrades, mismoJuego, parseIgrades } from "../lib/game";
 import { GameCard, mergeGameJobs, newGameJob, suggestTarget, type GameJob } from "../components/GameImport";
 import { generalIndex, mean, fmt, normText, plural, displayName } from "../lib/metrics";
 import { downloadDirectory, downloadReportTemplate, downloadRosterTemplate } from "../lib/templates";
-import { Directory, FIELD_LABEL, completeness, detectFile, extractPeople, mergePeople, syncPatches, type Field, type Found, type MergeResult } from "../lib/directory";
+import { Directory, FIELD_LABEL, completeness, detectFile, extractPeople, mergePeople, pendientesDeCarrera, syncPatches, type Field, type Found, type MergeResult } from "../lib/directory";
 import type { ClaseDraft, RosterEntry } from "../lib/types";
 import { PALETTE } from "../data/demoSeed";
 import { PageHead } from "./Dashboard";
@@ -353,7 +353,7 @@ function ImportTab({ roster, persist, jobs, setJobs, drafts, setDrafts, goDir, i
         }}
         onClose={() => setGames((gs) => gs.filter((x) => x.key !== g.key))} />)}
 
-      {(patches.length > 0 || (jobs.length > 0 && sinCarrera > 0)) && (() => {
+      {(patches.length > 0 || ((jobs.length > 0 || roster.length > 0) && sinCarrera > 0)) && (() => {
         const cuenta = (k: "carrera" | "matricula" | "grupo" | "equipo") => patches.filter((p) => p[k]).length;
         const partes = [["carrera", "carrera"], ["matricula", "matrícula"], ["grupo", "grupo"], ["equipo", "equipo"]]
           .map(([k, t]) => [cuenta(k as "carrera"), t] as const).filter(([n]) => n).map(([n, t]) => `${n} con ${t}`);
@@ -365,7 +365,7 @@ function ImportTab({ roster, persist, jobs, setJobs, drafts, setDrafts, goDir, i
             {patches.length > 0
               ? <p className="small">El directorio puede completar <b>{plural(patches.length, "estudiante", "estudiantes")}</b> de tus clases: {partes.join(" · ")}. Solo se rellenan datos vacíos; las notas no cambian.</p>
               : <p className="small muted">Nada que completar en las clases con este directorio.</p>}
-            {quedan > 0 && <p className="small muted">{plural(quedan, "estudiante de tus clases sigue", "estudiantes de tus clases siguen")} sin carrera después de esto: su nombre o matrícula no coincide con nadie del directorio. Puedes corregirlos en la clase con «Editar en tabla».</p>}
+            {quedan > 0 && <PendientesCarrera roster={roster} patches={patches} />}
           </section>
         );
       })()}
@@ -384,6 +384,62 @@ function ImportTab({ roster, persist, jobs, setJobs, drafts, setDrafts, goDir, i
 }
 
 /* ---------- Tarjeta de un listado ya unido al directorio ---------- */
+/** Estudiantes que siguen sin carrera: sugerencias del directorio para confirmar, o la carrera elegida a mano */
+function PendientesCarrera({ roster, patches }: { roster: RosterEntry[]; patches: import("../lib/types").ResultadoPatch[] }) {
+  const { snap, run, refresh, toast } = useApp();
+  const [abierto, setAbierto] = useState(false);
+  const [elegido, setElegido] = useState<Record<string, string>>({});   // id del resultado → carrera
+  const [q, setQ] = useState("");
+  const pend = useMemo(() => pendientesDeCarrera(snap.resultados, roster, patches), [snap.resultados, roster, patches]);
+  const claseDe = useMemo(() => new Map(snap.clases.map((c) => [c.id, c.nombre])), [snap.clases]);
+  const codigos = useMemo(() => [...new Set([...snap.carreras.map((c) => c.codigo), ...roster.map((p) => p.carrera)].filter(Boolean).map((c) => c.toUpperCase()))].sort(), [snap.carreras, roster]);
+  const conSug = pend.filter((p) => p.candidatos.length).length;
+  const claras = pend.filter((p) => p.clara && !elegido[p.r.id]);
+  const listos = Object.entries(elegido).filter(([, v]) => v);
+  // solo las coincidencias claras se marcan de una vez; las dudosas se eligen una por una
+  const aceptarSugerencias = () => setElegido((x) => ({ ...Object.fromEntries(claras.map((p) => [p.r.id, p.candidatos[0].carrera.toUpperCase()])), ...x }));
+  const guardar = async () => {
+    const n = await run((a) => a.syncResultados(listos.map(([id, carrera]) => ({ id, carrera }))));
+    if (n !== false) { toast(`${plural(listos.length, "estudiante recibió", "estudiantes recibieron")} su carrera`); setElegido({}); await refresh(); }
+  };
+  if (!pend.length) return null;
+  const t = normText(q);
+  const vis = t ? pend.filter((p) => normText(p.r.nombre).includes(t) || normText(claseDe.get(p.r.clase_id) ?? "").includes(t)) : pend;
+  return (
+    <div className="pend">
+      <button type="button" className="pend-h" onClick={() => setAbierto(!abierto)} aria-expanded={abierto}>
+        <span><b>{plural(pend.length, "estudiante sigue", "estudiantes siguen")} sin carrera</b>
+          <small>{conSug ? `${conSug} con una posible coincidencia en el directorio · ` : ""}su nombre no coincide del todo con el listado</small></span>
+        <span className="pend-cta">{abierto ? "Ocultar" : "Revisar"} <Icon name="chevron" size={12} /></span>
+      </button>
+      {abierto && <>
+        <div className="pend-bar">
+          {pend.length > 8 && <input type="search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Buscar estudiante o clase…" />}
+          {claras.length > 0 && <button type="button" className="btn sm" onClick={aceptarSugerencias} title="Solo las que coinciden casi del todo; revisa la lista antes de guardar"><Icon name="check" size={14} /> Aceptar {plural(claras.length, "coincidencia clara", "coincidencias claras")}</button>}
+          <button type="button" className="btn primary sm" disabled={!listos.length} onClick={guardar}>Guardar {listos.length || ""}</button>
+        </div>
+        <div className="pend-list">
+          {vis.map(({ r, candidatos, clara }) => {
+            const v = elegido[r.id] ?? "";
+            return (
+              <div key={r.id} className={"pend-row" + (v ? " ok" : "")}>
+                <span className="pend-n"><b>{displayName(r.nombre)}</b><small>{claseDe.get(r.clase_id) ?? ""}{candidatos.length > 0 && <em className={clara ? "clara" : ""}>{clara ? " · coincidencia clara" : " · parecido dudoso, revisa"}</em>}</small></span>
+                <select value={v} onChange={(e) => setElegido((x) => ({ ...x, [r.id]: e.target.value }))}>
+                  <option value="">{candidatos.length ? "¿Es alguno de estos?" : "Sin coincidencia: elige la carrera"}</option>
+                  {candidatos.length > 0 && <optgroup label="Del listado">
+                    {candidatos.map((c, i) => <option key={i} value={c.carrera.toUpperCase()}>{displayName(c.nombre)} · {c.carrera.toUpperCase()}</option>)}
+                  </optgroup>}
+                  <optgroup label="Elegir carrera">{codigos.map((c) => <option key={c} value={c}>{c}{snap.carreras.find((x) => x.codigo.toUpperCase() === c)?.nombre ? ` · ${snap.carreras.find((x) => x.codigo.toUpperCase() === c)!.nombre}` : ""}</option>)}</optgroup>
+                </select>
+              </div>
+            );
+          })}
+        </div>
+      </>}
+    </div>
+  );
+}
+
 function ListCard({ job, last, onRedo, onUndo, onClose }: { job: ListJob; last: boolean; onRedo(p: Partial<ListJob>): void; onUndo(): void; onClose(): void }) {
   const [open, setOpen] = useState(false);
   const head = (job.rows[job.header] ?? []).map((v) => String(v ?? "").trim());

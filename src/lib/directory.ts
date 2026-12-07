@@ -128,6 +128,12 @@ export function guessMapping(rows: Rows, h: number, conocidas?: Set<string>): Fi
   // "Nombre" + "Apellidos" → "Nombre" son solo los nombres de pila; "Nombres" sin apellidos → nombre completo
   if (map.includes("apellidos") && !map.includes("nombres")) { const i = map.indexOf("nombre"); if (i >= 0) map[i] = "nombres"; }
   if (map.includes("nombres") && !map.includes("apellidos") && !map.includes("nombre")) map[map.indexOf("nombres")] = "nombre";
+  // «MATRICULA» manda sobre un «ID» o «Código» genérico (listados con ID institucional y matrícula)
+  const mats = map.map((f, c) => (f === "matricula" ? c : -1)).filter((c) => c >= 0);
+  if (mats.length > 1) {
+    const mejor = mats.find((c) => /MATRICULA|CARNE|EXPEDIENTE|STUDENT ID/.test(normText(head[c]))) ?? mats[0];
+    mats.forEach((c) => { if (c !== mejor) map[c] = "ignorar"; });
+  }
   // un solo campo de cada tipo: si se repite (ej. dos correos), el resto se ignora
   const seen = new Set<Field>();
   return map.map((f) => { if (f === "ignorar" || f === "privado") return f; if (seen.has(f)) return "ignorar"; seen.add(f); return f; });
@@ -234,15 +240,45 @@ export function syncPatches(resultados: Resultado[], list: RosterEntry[], emails
   const out: ResultadoPatch[] = [];
   for (const r of resultados) {
     const f = dir.find({ nombre: r.nombre, matricula: r.matricula, equipo: r.equipo, grupo: r.grupo, email: emails?.get(r.id) || undefined });
-    if (!f.e || !(f.seguro || f.how !== "nombre")) continue;
     const p: ResultadoPatch = { id: r.id };
-    if (!r.matricula && f.e.matricula) p.matricula = f.e.matricula;
-    if (!r.carrera && f.e.carrera) p.carrera = f.e.carrera;
-    if (!r.grupo && f.e.grupo) p.grupo = f.e.grupo;
-    if (!r.equipo && f.e.equipo) p.equipo = f.e.equipo;
+    // seguro, o el único candidato posible (igual que al unir listados)
+    const e = f.e && (f.seguro || f.how !== "nombre" || f.candidatos.length === 1) ? f.e : null;
+    if (e) {
+      if (!r.matricula && e.matricula) p.matricula = e.matricula;
+      if (!r.carrera && e.carrera) p.carrera = e.carrera;
+      if (!r.grupo && e.grupo) p.grupo = e.grupo;
+      if (!r.equipo && e.equipo) p.equipo = e.equipo;
+    } else if (!r.carrera && f.candidatos.length > 1) {
+      // empate entre registros de la misma persona (mismo nombre) con la misma carrera: la carrera es segura
+      const k = nameTokens(f.candidatos[0].nombre).sort().join(" ");
+      const cs = new Set(f.candidatos.map((c) => c.carrera.toUpperCase()));
+      if (cs.size === 1 && f.candidatos[0].carrera && f.candidatos.every((c) => nameTokens(c.nombre).sort().join(" ") === k)) p.carrera = f.candidatos[0].carrera;
+    }
     if (Object.keys(p).length > 1) out.push(p);
   }
   return out;
+}
+
+/** Estudiantes de las clases que siguen sin carrera (después de aplicar `patches`), con las personas del
+    directorio que más se les parecen para confirmarlas a mano. Busca con más tolerancia que el enlace automático:
+    basta con compartir dos palabras del nombre (p. ej. «Zoé Ozuna» ↔ «Zoé Mariel Ozuna Núñez»). */
+export function pendientesDeCarrera(resultados: Resultado[], list: RosterEntry[], patches: ResultadoPatch[]) {
+  const resueltos = new Set(patches.filter((p) => p.carrera).map((p) => p.id));
+  const conCarrera = list.filter((e) => e.carrera).map((e) => ({ e, toks: new Set(nameTokens(e.nombre)) }));
+  return resultados.filter((r) => !r.carrera && !resueltos.has(r.id)).map((r) => {
+    const t = nameTokens(r.nombre);
+    const scored = conCarrera.map((x) => {
+      const inter = t.filter((w) => x.toks.has(w)).length;
+      return { e: x.e, inter, s: inter / (t.length + x.toks.size - inter) };
+    }).filter((x) => x.inter >= 2 || (x.inter >= 1 && t.length === 1)).sort((a, b) => b.s - a.s);
+    // sin repetir la misma persona (mismo nombre y carrera)
+    const vistos = new Set<string>(); const candidatos: RosterEntry[] = [];
+    const unicos: typeof scored = [];
+    for (const x of scored) { const k = nameTokens(x.e.nombre).sort().join(" ") + "|" + x.e.carrera; if (vistos.has(k)) continue; vistos.add(k); candidatos.push(x.e); unicos.push(x); if (candidatos.length === 4) break; }
+    // clara: el nombre del informe está casi entero en el del listado, y nadie más se le acerca
+    const clara = !!unicos[0] && unicos[0].s >= 0.5 && unicos[0].inter >= Math.min(t.length, 2) && (!unicos[1] || unicos[1].s < unicos[0].s - 0.15);
+    return { r, candidatos, clara };
+  });
 }
 
 /** Qué tan completo está el directorio */
