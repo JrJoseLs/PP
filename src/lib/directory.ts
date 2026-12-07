@@ -74,7 +74,7 @@ function porContenido(vals: string[], conocidas?: Set<string>): Field | null {
   const unicos = new Set(v.map(normText)).size / v.length;
   if (frac((x) => /@/.test(x)) > 0.6) return "email";
   if (conocidas?.size && frac((x) => conocidas.has(normText(x))) > 0.6) return "carrera";
-  if (frac(pareceCodigoCarrera) > 0.8 && unicos <= 0.8) return "carrera";
+  if (frac(pareceCodigoCarrera) > 0.8 && (unicos <= 0.8 || v.length <= 12)) return "carrera";
   if (frac(pareceMatricula) > 0.8 && unicos > 0.9) return "matricula";
   if (frac(pareceNombre) > 0.7 && unicos > 0.85) return "nombre";
   return null;
@@ -149,7 +149,7 @@ export function extractPeople(rows: Rows, h: number, mapping: Field[]): RosterEn
     const nombre = get("nombre") || [get("nombres"), get("apellidos")].filter(Boolean).join(" ");
     if (!nombre || isExample(nombre) || nombre.length < 3) continue;
     const p: RosterEntry = {
-      nombre, matricula: get("matricula"), carrera: get("carrera"), grupo: get("grupo").replace(/^(grupo|secci[oó]n)\s*[-:#.]?\s*/i, ""),
+      nombre, matricula: get("matricula"), carrera: codigoCarrera(get("carrera")), grupo: get("grupo").replace(/^(grupo|secci[oó]n)\s*[-:#.]?\s*/i, ""),
       equipo: get("equipo"), email: get("email").toLowerCase(), licencia: get("licencia"),
     };
     const k = keyOf(p);
@@ -290,3 +290,6 @@ export function completeness(list: RosterEntry[]) {
   const pct = Math.round((1 - (sinCarrera + sinMatricula) / (2 * total)) * 100);
   return { sinCarrera, sinMatricula, sinGrupo, pct: list.length ? pct : 0 };
 }
+
+/** Un código de carrera se guarda en mayúsculas («der» → «DER»); un nombre completo («Derecho») se deja tal cual */
+function codigoCarrera(v: string) { return /^[A-Za-zÁÉÍÓÚÑáéíóúñ]{2,6}$/.test(v) && (v === v.toLowerCase() || v === v.toUpperCase()) ? v.toUpperCase() : v; }

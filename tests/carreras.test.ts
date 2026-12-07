@@ -54,3 +54,21 @@ describe("sugerencias para confirmar", () => {
     expect(b.clara).toBe(false); expect(b.candidatos[0].carrera).toBe("IND");
   });
 });
+
+describe("listados con formatos distintos", () => {
+  const A = ["ANA LUCIA PEREZ GOMEZ", "DER"], B = ["JUAN CARLOS DIAZ ROSA", "ISO"], C = ["MARIA JOSE SOTO REYES", "ADM"];
+  const casos: [string, unknown[][]][] = [
+    ["carrera primero", [["Carrera", "Nombre del estudiante"], ...[A, B, C].map(([n, c]) => [c, n])]],
+    ["título y filas vacías arriba", [["Listado ADM535"], [], ["#", "Alumno", "Programa"], ...[A, B, C].map((r, i) => [i + 1, ...r])]],
+    ["encabezados sin sentido y carreras sin repetir", [["Col1", "Col2"], A, B, C, ["PEDRO LUIS MATOS VEGA", "FIN"]]],
+    ["minúsculas y espacios", [[" nombre ", " carrera "], [" ana lucia  perez gomez ", " der "], ["juan carlos diaz rosa", "iso"], ["maria jose soto reyes", "adm"]]],
+  ];
+  it.each(casos)("%s", (_, rows) => {
+    const k = detectFile(rows);
+    expect(k.kind).toBe("listado");
+    if (k.kind !== "listado") return;
+    const ps = extractPeople(rows, k.header, k.mapping);
+    expect(ps[0].carrera).toBe("DER");
+    expect(ps.every((x) => x.nombre && x.carrera)).toBe(true);
+  });
+});
